@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import Navbar from "./components/Navbar";
 import Footer from "./components/Footer";
@@ -92,6 +92,18 @@ export default function Apply() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [successMessage, setSuccessMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
+
+  const receiptHeading = useRef(null);
+  const firstField = useRef(null);
+  const restartRequested = useRef(false);
+
+  useEffect(() => {
+    if (successMessage) receiptHeading.current?.focus();
+    else if (restartRequested.current) {
+      firstField.current?.elements.namedItem("firstName")?.focus();
+      restartRequested.current = false;
+    }
+  }, [successMessage]);
 
   function handleChange(event) {
     const { name, value, type, checked } = event.target;
@@ -216,22 +228,25 @@ export default function Apply() {
       <section className="bg-[#f8f5ef] py-24 px-5 sm:px-6">
         <div className="max-w-3xl mx-auto">
           <div className="bg-white border border-[#e6dac8] p-8 md:p-10 shadow-xl shadow-[#071f3a]/5">
-            <form onSubmit={handleSubmit} className="space-y-8">
-              {successMessage && (
+            {successMessage ? (
                 <div
                   role="status"
                   aria-live="polite"
                   className="bg-emerald-50 border border-emerald-300 p-6"
                 >
-                  <h2 className="text-emerald-800 text-xl font-semibold mb-2">
+                  <h2 ref={receiptHeading} tabIndex={-1} className="text-emerald-800 text-xl font-semibold mb-2">
                     Application Received
                   </h2>
                   <p className="text-emerald-900 leading-relaxed">
                     {successMessage}
                   </p>
+                  <button type="button" className="mt-4 underline underline-offset-4" onClick={() => {
+                    restartRequested.current = true;
+                    setSuccessMessage("");
+                  }}>Start another application</button>
                 </div>
-              )}
-
+            ) : (
+            <form ref={firstField} onSubmit={handleSubmit} className="space-y-8">
               {errorMessage && (
                 <div role="alert" className="bg-red-50 border border-red-300 p-6">
                   <h2 className="text-red-800 text-xl font-semibold mb-2">
@@ -377,6 +392,7 @@ export default function Apply() {
                 .
               </p>
             </form>
+            )}
           </div>
         </div>
       </section>
