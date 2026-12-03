@@ -88,18 +88,26 @@ export default async function handler(req, res) {
   const intakeUrl = process.env.HEADQUARTERS_INTAKE_URL;
   const intakeSecret = process.env.TRSP_PUBLIC_INTAKE_SECRET;
 
-  if (!intakeUrl || !intakeSecret) {
+  const approvedDestination = process.env.VERCEL_ENV === 'production'
+    ? 'https://hq.therenewedstrengthproject.org/api/applications/public-intake'
+    : 'http://127.0.0.1:58431/api/applications/public-intake';
+  if (intakeUrl !== approvedDestination || !intakeSecret) {
     return res.status(500).json({
       success: false,
       error: "Application could not be submitted right now.",
     });
   }
 
-  const submissionKey = randomUUID();
+  // Earlier form builds sent no key. New builds retain theirs until receipt.
+  const submissionKey = req.headers['x-trsp-submission-key'] ?? randomUUID();
+  if (typeof submissionKey !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(submissionKey)) {
+    return publicError(res);
+  }
 
   try {
     const response = await fetch(intakeUrl, {
       method: "POST",
+      redirect: "error",
       headers: {
         "Content-Type": "application/json",
         "X-TRSP-Intake-Secret": intakeSecret,

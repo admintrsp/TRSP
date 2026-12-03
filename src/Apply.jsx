@@ -87,12 +87,28 @@ function SelectField({ label, name, value, onChange, required = false, children 
   );
 }
 
+const pendingSubmission = 'trsp.pendingApplication'
+
+async function getSubmissionKey(payload, pending) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload))
+  const digest = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('')
+  let cached = pending.current
+  if (!cached) {
+    try { cached = JSON.parse(sessionStorage.getItem(pendingSubmission)) } catch { /* Storage can be disabled. */ }
+  }
+  if (cached?.digest !== digest || !cached?.key) cached = { digest, key: crypto.randomUUID() }
+  pending.current = cached
+  try { sessionStorage.setItem(pendingSubmission, JSON.stringify(cached)) } catch { /* Keep the in-memory retry key. */ }
+  return cached.key
+}
+
 export default function Apply() {
   const [formData, setFormData] = useState(initialFormData);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [successMessage, setSuccessMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
 
+  const submissionKey = useRef(null);
   const receiptHeading = useRef(null);
   const firstField = useRef(null);
   const restartRequested = useRef(false);
@@ -126,12 +142,15 @@ export default function Apply() {
         return;
       }
 
+      const payload = JSON.stringify(formData);
+      const key = await getSubmissionKey(payload, submissionKey);
       const response = await fetch("/api/apply", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          "X-TRSP-Submission-Key": key,
         },
-        body: JSON.stringify(formData),
+        body: payload,
       });
 
       const data = await response.json();
@@ -143,6 +162,8 @@ export default function Apply() {
       setSuccessMessage(
         "Thank you. Your application has been received. We will review it and follow up with next steps."
       );
+      submissionKey.current = null;
+      try { sessionStorage.removeItem(pendingSubmission) } catch { /* Storage can be disabled. */ }
       setFormData(initialFormData);
     } catch (error) {
       console.error(error);
