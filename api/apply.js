@@ -1,4 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import approvedPair from '../release/intake-pair.js'
+import { intakeDestination } from '../release/route.js'
+import { confirmedReceipt, retryKeyPattern } from '../shared/application-receipt.js'
 import {
   getClientKey,
   hasUnexpectedFields,
@@ -34,11 +36,23 @@ const clearanceOptions = [
 ];
 
 export default async function handler(req, res) {
+  res.setHeader('Cache-Control', 'no-store')
+  const paused = process.env.TRSP_INTAKE_PAUSED === 'true'
+  if (req.method === 'HEAD') {
+    res.setHeader('X-TRSP-Intake-State', paused ? 'paused' : 'open')
+    return res.status(paused ? 503 : 204).end()
+  }
   if (req.method !== "POST") {
     return res.status(405).json({
       success: false,
       error: "Method not allowed",
     });
+  }
+
+  if (paused) {
+    res.setHeader('Retry-After', '60')
+    return res.status(503).json({ success: false, code: 'intake_paused',
+      error: 'Applications are temporarily paused. Please keep this tab open and try again shortly.' })
   }
 
   const body = req.body || {};
@@ -85,47 +99,41 @@ export default async function handler(req, res) {
     return publicError(res);
   }
 
-  const intakeUrl = process.env.HEADQUARTERS_INTAKE_URL;
-  const intakeSecret = process.env.TRSP_PUBLIC_INTAKE_SECRET;
+  const intakeUrl = intakeDestination(process.env, approvedPair)
+  const intakeSecret = process.env.TRSP_PUBLIC_INTAKE_SECRET
+  if (!intakeUrl || !intakeSecret) return publicError(res, 503)
 
-  if (!intakeUrl || !intakeSecret) {
-    return res.status(500).json({
-      success: false,
-      error: "Application could not be submitted right now.",
-    });
+  const submissionKey = req.headers['x-trsp-submission-key']
+  if (typeof submissionKey !== 'string' || !retryKeyPattern.test(submissionKey)) return publicError(res)
+
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-TRSP-Intake-Secret': intakeSecret,
+    'X-TRSP-Submission-Key': submissionKey,
   }
-
-  const submissionKey = randomUUID();
+  if (process.env.VERCEL_ENV) {
+    const identity = req.headers['x-vercel-oidc-token']
+    if (typeof identity !== 'string' || !identity) return publicError(res, 503)
+    headers['x-vercel-trusted-oidc-idp-token'] = identity
+  }
 
   try {
     const response = await fetch(intakeUrl, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-TRSP-Intake-Secret": intakeSecret,
-        "X-TRSP-Submission-Key": submissionKey,
-      },
+      redirect: "error",
+      headers,
+      signal: AbortSignal.timeout(15000),
       body: JSON.stringify(payload),
     });
 
-    const data = await response.json().catch(() => ({}));
-
-    if (!response.ok || data.success === false) {
-      return res.status(500).json({
-        success: false,
-        error: "Application could not be submitted right now.",
-      });
+    if (response.status !== 201 || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      return publicError(res, 502)
     }
-
-    return res.status(200).json({
-      success: true,
-    });
-  } catch (error) {
-    console.error(error);
-
-    return res.status(500).json({
-      success: false,
-      error: "Application could not be submitted right now.",
-    });
+    const data = await response.json()
+    if (!confirmedReceipt(data, submissionKey)) return publicError(res, 502)
+    const { id, applicationNumber, submittedAt } = data.application
+    return res.status(200).json({ success: true, submissionKey, application: { id, applicationNumber, submittedAt } })
+  } catch {
+    return publicError(res, 502)
   }
 }
