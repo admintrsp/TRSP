@@ -1,7 +1,11 @@
 import { preview } from 'vite'
 import apply from '../api/apply.js'
 
-if (process.env.VERCEL_ENV || process.env.HEADQUARTERS_INTAKE_URL !== 'http://127.0.0.1:58431/api/applications/public-intake' || !process.env.TRSP_PUBLIC_INTAKE_SECRET) {
+const pair = process.env.TRSP_STAGING_PAIR ?? 'current'
+if (!['current', 'recovery'].includes(pair)) throw new Error('Unknown Staging pair.')
+process.env.TRSP_STAGING_PAIR = pair
+const hqPort = pair === 'current' ? 58431 : 58432
+if (process.env.VERCEL_ENV || process.env.HEADQUARTERS_INTAKE_URL !== `http://127.0.0.1:${hqPort}/api/applications/public-intake` || !process.env.TRSP_PUBLIC_INTAKE_SECRET) {
   throw new Error('The Staging website requires the local Staging intake bridge.')
 }
 async function serveApi(req, res, next) {
@@ -28,7 +32,7 @@ async function serveApi(req, res, next) {
 }
 await preview({
   envDir: false,
-  preview: { host: '127.0.0.1', port: 58433, strictPort: true },
+  preview: { host: '127.0.0.1', port: pair === 'current' ? 58433 : 58434, strictPort: true },
   plugins: [{
     name: 'staging-public-intake',
     configurePreviewServer(server) { server.middlewares.use(serveApi) },
