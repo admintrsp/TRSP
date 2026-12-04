@@ -122,6 +122,15 @@ export default function Apply() {
   const [errorMessage, setErrorMessage] = useState("");
 
   const submissionKey = useRef(null);
+  const [paused, setPaused] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch('/api/apply', { method: 'HEAD', cache: 'no-store', signal: controller.signal })
+      .then(response => { if (!controller.signal.aborted) setPaused(response.headers.get('X-TRSP-Intake-State') === 'paused') })
+      .catch(() => {}) // Submission always rechecks availability.
+    return () => controller.abort()
+  }, [])
+
   const sending = useRef(false);
   const receiptHeading = useRef(null);
   const firstField = useRef(null);
@@ -172,9 +181,10 @@ export default function Apply() {
       const data = await response.json();
 
       if (response.status === 503 && data?.code === 'intake_paused') {
-        setErrorMessage('Applications are temporarily paused. Keep this tab open. Your answers are here and you can retry shortly.')
+        setPaused(true)
         return
       }
+      setPaused(false)
       if (response.status !== 200 || !confirmedReceipt(data, key)) throw new Error('Receipt unavailable')
       setSuccessMessage('Thank you. Your application reference is ' + data.application.applicationNumber +
         '. We will review it and follow up with next steps.')
@@ -284,6 +294,9 @@ export default function Apply() {
                 </div>
             ) : (
             <form ref={firstField} onSubmit={handleSubmit} className="space-y-8">
+              {paused && <p role="status" className="bg-[#f8f5ef] p-4">
+                Applications are temporarily paused. Keep this tab open. You can retry here shortly using the same answers.
+              </p>}
               {errorMessage && (
                 <div role="alert" className="bg-red-50 border border-red-300 p-6">
                   <h2 className="text-red-800 text-xl font-semibold mb-2">

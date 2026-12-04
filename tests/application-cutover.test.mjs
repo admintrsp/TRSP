@@ -64,3 +64,24 @@ test('pause, failed transport and malformed replies cannot acknowledge a submiss
   upstream=Response.json(receipt,{status:201})
   assert.deepEqual((await submit()).body,receipt)
 })
+
+test('the pause blocks new requests while an admitted request finishes',async t=>{
+  const previous=process.env
+  process.env={TRSP_STAGING_PAIR:'current',TRSP_PUBLIC_INTAKE_SECRET:'fictional',HEADQUARTERS_INTAKE_URL:'http://127.0.0.1:58431/api/applications/public-intake'}
+  t.after(()=>{process.env=previous})
+  const admitted=Promise.withResolvers(),release=Promise.withResolvers()
+  let forwarded=0
+  t.mock.method(globalThis,'fetch',async()=>{forwarded++;admitted.resolve();await release.promise;return Response.json(receipt,{status:201})})
+  const req={method:'POST',body:payload,headers:{'x-trsp-submission-key':key},socket:{remoteAddress:'drain'}}
+  const result=()=>({setHeader(){},status(code){this.code=code;return this},json(body){this.body=body},end(){}})
+  const first=result(),newRequest=result(),status=result()
+  const inflight=apply(req,first)
+  await admitted.promise
+  process.env.TRSP_INTAKE_PAUSED='true'
+  await apply({method:'HEAD'},status);assert.equal(status.code,503)
+  await apply(req,newRequest);assert.equal(newRequest.code,503);assert.equal(forwarded,1)
+  release.resolve();await inflight
+  assert.equal(first.code,200);assert.deepEqual(first.body,receipt)
+  delete process.env.TRSP_INTAKE_PAUSED
+  await apply({method:'HEAD'},status);assert.equal(status.code,204)
+})

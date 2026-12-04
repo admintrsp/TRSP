@@ -36,6 +36,12 @@ const clearanceOptions = [
 ];
 
 export default async function handler(req, res) {
+  res.setHeader('Cache-Control', 'no-store')
+  const paused = process.env.TRSP_INTAKE_PAUSED === 'true'
+  if (req.method === 'HEAD') {
+    res.setHeader('X-TRSP-Intake-State', paused ? 'paused' : 'open')
+    return res.status(paused ? 503 : 204).end()
+  }
   if (req.method !== "POST") {
     return res.status(405).json({
       success: false,
@@ -43,8 +49,7 @@ export default async function handler(req, res) {
     });
   }
 
-  res.setHeader('Cache-Control', 'no-store')
-  if (process.env.TRSP_INTAKE_PAUSED === 'true') {
+  if (paused) {
     res.setHeader('Retry-After', '60')
     return res.status(503).json({ success: false, code: 'intake_paused',
       error: 'Applications are temporarily paused. Please keep this tab open and try again shortly.' })
@@ -121,7 +126,7 @@ export default async function handler(req, res) {
       body: JSON.stringify(payload),
     });
 
-    if (response.status !== 201 || !response.headers.get('content-type')?.startsWith('application/json')) {
+    if (response.status !== 201 || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
       return publicError(res, 502)
     }
     const data = await response.json()
