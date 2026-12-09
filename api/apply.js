@@ -1,5 +1,4 @@
-import approvedPair from '../release/intake-pair.js'
-import { intakeDestination } from '../release/route.js'
+import { intakeCaller } from '../release/route.js'
 import { confirmedReceipt, retryKeyPattern } from '../shared/application-receipt.js'
 import {
   getClientKey,
@@ -39,8 +38,18 @@ export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store')
   const paused = process.env.TRSP_INTAKE_PAUSED === 'true'
   if (req.method === 'HEAD') {
-    res.setHeader('X-TRSP-Intake-State', paused ? 'paused' : 'open')
-    return res.status(paused ? 503 : 204).end()
+    let state = paused ? 'paused' : 'unavailable'
+    const caller = intakeCaller(process.env, req.headers)
+    if (!paused && caller) {
+      try {
+        const response = await fetch(caller.url, {
+          method: 'HEAD', headers: caller.headers, redirect: 'error', signal: AbortSignal.timeout(5000),
+        })
+        if (response.status === 204 && response.headers.get('x-trsp-intake-receiver') === 'application-intake') state = 'open'
+      } catch { /* An unverified receiver remains unavailable. */ }
+    }
+    res.setHeader('X-TRSP-Intake-State', state)
+    return res.status(state === 'open' ? 204 : 503).end()
   }
   if (req.method !== "POST") {
     return res.status(405).json({
@@ -99,38 +108,19 @@ export default async function handler(req, res) {
     return publicError(res);
   }
 
-  const independent = process.env.TRSP_SANDBOX_EDGE_INTAKE === 'true'
-  const hostedPreview = process.env.VERCEL_ENV === 'preview' &&
-    process.env.VERCEL_PROJECT_ID === 'prj_O0C3CuMsu7zn0TFCGb9vwnxnqdmH' &&
-    (!process.env.VERCEL_TARGET_ENV || process.env.VERCEL_TARGET_ENV === 'preview')
-  const localSandbox = !process.env.VERCEL && !process.env.VERCEL_ENV && process.env.TRSP_STAGING_PAIR === 'current'
-  if (independent && !hostedPreview && !localSandbox) return publicError(res, 503)
-  const intakeUrl = independent
-    ? 'https://sjsvmfiftyxjedmrnezh.supabase.co/functions/v1/application-intake'
-    : intakeDestination(process.env, approvedPair)
-  const intakeSecret = independent ? process.env.SANDBOX_APPLICATION_CALLER_SECRET : process.env.TRSP_PUBLIC_INTAKE_SECRET
-  if (!intakeUrl || !intakeSecret) return publicError(res, 503)
+  const caller = intakeCaller(process.env, req.headers)
+  if (!caller) return publicError(res, 503)
 
   const submissionKey = req.headers['x-trsp-submission-key']
   if (typeof submissionKey !== 'string' || !retryKeyPattern.test(submissionKey)) return publicError(res)
 
   const headers = {
+    ...caller.headers,
     'Content-Type': 'application/json',
-    'X-TRSP-Intake-Secret': intakeSecret,
     'X-TRSP-Submission-Key': submissionKey,
   }
-  if (independent) {
-    const identity = hostedPreview ? req.headers['x-vercel-oidc-token'] : process.env.VERCEL_OIDC_TOKEN
-    if (typeof identity !== 'string' || !identity) return publicError(res, 503)
-    headers['x-trsp-caller-identity'] = identity
-  } else if (process.env.VERCEL_ENV) {
-    const identity = req.headers['x-vercel-oidc-token']
-    if (typeof identity !== 'string' || !identity) return publicError(res, 503)
-    headers['x-vercel-trusted-oidc-idp-token'] = identity
-  }
-
   try {
-    const response = await fetch(intakeUrl, {
+    const response = await fetch(caller.url, {
       method: "POST",
       redirect: "error",
       headers,
