@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { intakeCaller } from '../release/route.js'
+import { confirmedReceipt, retryKeyPattern } from '../shared/application-receipt.js'
 import {
   getClientKey,
   hasUnexpectedFields,
@@ -34,11 +35,33 @@ const clearanceOptions = [
 ];
 
 export default async function handler(req, res) {
+  res.setHeader('Cache-Control', 'no-store')
+  const paused = process.env.TRSP_INTAKE_PAUSED === 'true'
+  if (req.method === 'HEAD') {
+    let state = paused ? 'paused' : 'unavailable'
+    const caller = intakeCaller(process.env, req.headers)
+    if (!paused && caller) {
+      try {
+        const response = await fetch(caller.url, {
+          method: 'HEAD', headers: caller.headers, redirect: 'error', signal: AbortSignal.timeout(5000),
+        })
+        if (response.status === 204 && response.headers.get('x-trsp-intake-receiver') === 'application-intake') state = 'open'
+      } catch { /* An unverified receiver remains unavailable. */ }
+    }
+    res.setHeader('X-TRSP-Intake-State', state)
+    return res.status(state === 'open' ? 204 : 503).end()
+  }
   if (req.method !== "POST") {
     return res.status(405).json({
       success: false,
       error: "Method not allowed",
     });
+  }
+
+  if (paused) {
+    res.setHeader('Retry-After', '60')
+    return res.status(503).json({ success: false, code: 'intake_paused',
+      error: 'Applications are temporarily paused. Please keep this tab open and try again shortly.' })
   }
 
   const body = req.body || {};
@@ -85,47 +108,34 @@ export default async function handler(req, res) {
     return publicError(res);
   }
 
-  const intakeUrl = process.env.HEADQUARTERS_INTAKE_URL;
-  const intakeSecret = process.env.TRSP_PUBLIC_INTAKE_SECRET;
+  const caller = intakeCaller(process.env, req.headers)
+  if (!caller) return publicError(res, 503)
 
-  if (!intakeUrl || !intakeSecret) {
-    return res.status(500).json({
-      success: false,
-      error: "Application could not be submitted right now.",
-    });
+  const submissionKey = req.headers['x-trsp-submission-key']
+  if (typeof submissionKey !== 'string' || !retryKeyPattern.test(submissionKey)) return publicError(res)
+
+  const headers = {
+    ...caller.headers,
+    'Content-Type': 'application/json',
+    'X-TRSP-Submission-Key': submissionKey,
   }
-
-  const submissionKey = randomUUID();
-
   try {
-    const response = await fetch(intakeUrl, {
+    const response = await fetch(caller.url, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-TRSP-Intake-Secret": intakeSecret,
-        "X-TRSP-Submission-Key": submissionKey,
-      },
+      redirect: "error",
+      headers,
+      signal: AbortSignal.timeout(15000),
       body: JSON.stringify(payload),
     });
 
-    const data = await response.json().catch(() => ({}));
-
-    if (!response.ok || data.success === false) {
-      return res.status(500).json({
-        success: false,
-        error: "Application could not be submitted right now.",
-      });
+    if (response.status !== 201 || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      return publicError(res, 502)
     }
-
-    return res.status(200).json({
-      success: true,
-    });
-  } catch (error) {
-    console.error(error);
-
-    return res.status(500).json({
-      success: false,
-      error: "Application could not be submitted right now.",
-    });
+    const data = await response.json()
+    if (!confirmedReceipt(data, submissionKey)) return publicError(res, 502)
+    const { id, applicationNumber, submittedAt } = data.application
+    return res.status(200).json({ success: true, submissionKey, application: { id, applicationNumber, submittedAt } })
+  } catch {
+    return publicError(res, 502)
   }
 }

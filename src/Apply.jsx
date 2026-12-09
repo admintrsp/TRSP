@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { confirmedReceipt, retryKeyPattern } from "../shared/application-receipt";
 import { Link } from "react-router-dom";
 import Navbar from "./components/Navbar";
 import Footer from "./components/Footer";
@@ -87,12 +88,50 @@ function SelectField({ label, name, value, onChange, required = false, children 
   );
 }
 
+const pendingSubmission = 'trsp.pendingApplication'
+
+function readPending() {
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(pendingSubmission))
+    if (cached && retryKeyPattern.test(cached.key)) return cached
+  } catch { /* Storage may be unavailable. */ }
+  return null
+}
+
+function restoreDraft() {
+  const draft = readPending()?.draft
+  if (!draft || !Object.keys(initialFormData).every(name => typeof draft[name] === typeof initialFormData[name])) return initialFormData
+  return Object.fromEntries(Object.keys(initialFormData).map(name => [name, draft[name]]))
+}
+
+async function getSubmissionKey(payload, pending) {
+  const digestBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload))
+  const digest = Array.from(new Uint8Array(digestBytes), byte => byte.toString(16).padStart(2, '0')).join('')
+  const cached = pending.current ?? readPending()
+  // Older tabs stored only the digest and key. Preserve those retries too.
+  const key = cached && (cached.draft || cached.digest === digest) ? cached.key : crypto.randomUUID()
+  pending.current = { digest, key, draft: JSON.parse(payload) }
+  try { sessionStorage.setItem(pendingSubmission, JSON.stringify(pending.current)) } catch { /* The open tab retains the draft. */ }
+  return key
+}
+
 export default function Apply() {
-  const [formData, setFormData] = useState(initialFormData);
+  const [formData, setFormData] = useState(restoreDraft);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [successMessage, setSuccessMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
 
+  const submissionKey = useRef(null);
+  const [paused, setPaused] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch('/api/apply', { method: 'HEAD', cache: 'no-store', signal: controller.signal })
+      .then(response => { if (!controller.signal.aborted) setPaused(response.headers.get('X-TRSP-Intake-State') === 'paused') })
+      .catch(() => {}) // Submission always rechecks availability.
+    return () => controller.abort()
+  }, [])
+
+  const sending = useRef(false);
   const receiptHeading = useRef(null);
   const firstField = useRef(null);
   const restartRequested = useRef(false);
@@ -115,6 +154,8 @@ export default function Apply() {
 
   async function handleSubmit(event) {
     event.preventDefault();
+    if (sending.current) return;
+    sending.current = true;
     setIsSubmitting(true);
     setSuccessMessage("");
     setErrorMessage("");
@@ -126,30 +167,36 @@ export default function Apply() {
         return;
       }
 
+      const payload = JSON.stringify(formData);
+      const key = await getSubmissionKey(payload, submissionKey);
       const response = await fetch("/api/apply", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          "X-TRSP-Submission-Key": key,
         },
-        body: JSON.stringify(formData),
+        body: payload,
       });
 
       const data = await response.json();
 
-      if (!response.ok || data.success === false) {
-        throw new Error(data.error || "Application could not be submitted.");
+      if (response.status === 503 && data?.code === 'intake_paused') {
+        setPaused(true)
+        return
       }
-
-      setSuccessMessage(
-        "Thank you. Your application has been received. We will review it and follow up with next steps."
-      );
+      setPaused(false)
+      if (response.status !== 200 || !confirmedReceipt(data, key)) throw new Error('Receipt unavailable')
+      setSuccessMessage('Thank you. Your application reference is ' + data.application.applicationNumber +
+        '. We will review it and follow up with next steps.')
+      submissionKey.current = null;
+      try { sessionStorage.removeItem(pendingSubmission) } catch { /* Storage can be disabled. */ }
       setFormData(initialFormData);
-    } catch (error) {
-      console.error(error);
+    } catch {
       setErrorMessage(
-        "Something went wrong while submitting the application. Please try again or email info@therenewedstrengthproject.org."
+        "We could not confirm receipt. Keep this tab open and retry with the same answers. If you need help, email info@therenewedstrengthproject.org."
       );
     } finally {
+      sending.current = false;
       setIsSubmitting(false);
     }
   }
@@ -247,6 +294,9 @@ export default function Apply() {
                 </div>
             ) : (
             <form ref={firstField} onSubmit={handleSubmit} className="space-y-8">
+              {paused && <p role="status" className="bg-[#f8f5ef] p-4">
+                Applications are temporarily paused. Keep this tab open. You can retry here shortly using the same answers.
+              </p>}
               {errorMessage && (
                 <div role="alert" className="bg-red-50 border border-red-300 p-6">
                   <h2 className="text-red-800 text-xl font-semibold mb-2">
