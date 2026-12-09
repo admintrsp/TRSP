@@ -5,8 +5,12 @@ const pair = process.env.TRSP_STAGING_PAIR ?? 'current'
 if (!['current', 'recovery'].includes(pair)) throw new Error('Unknown Staging pair.')
 process.env.TRSP_STAGING_PAIR = pair
 const hqPort = pair === 'current' ? 58431 : 58432
-if (process.env.VERCEL_ENV || process.env.HEADQUARTERS_INTAKE_URL !== `http://127.0.0.1:${hqPort}/api/applications/public-intake` || !process.env.TRSP_PUBLIC_INTAKE_SECRET) {
-  throw new Error('The Staging website requires the local Staging intake bridge.')
+const independent = process.env.TRSP_SANDBOX_EDGE_INTAKE === 'true'
+const ready = independent
+  ? pair === 'current' && process.env.SANDBOX_APPLICATION_CALLER_SECRET && process.env.VERCEL_OIDC_TOKEN
+  : process.env.HEADQUARTERS_INTAKE_URL === `http://127.0.0.1:${hqPort}/api/applications/public-intake` && process.env.TRSP_PUBLIC_INTAKE_SECRET
+if (process.env.VERCEL || process.env.VERCEL_ENV || !ready) {
+  throw new Error('The Sandbox website requires its approved intake configuration.')
 }
 async function serveApi(req, res, next) {
   if (req.url === '/api/apply') {

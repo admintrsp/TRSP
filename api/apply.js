@@ -99,8 +99,16 @@ export default async function handler(req, res) {
     return publicError(res);
   }
 
-  const intakeUrl = intakeDestination(process.env, approvedPair)
-  const intakeSecret = process.env.TRSP_PUBLIC_INTAKE_SECRET
+  const independent = process.env.TRSP_SANDBOX_EDGE_INTAKE === 'true'
+  const hostedPreview = process.env.VERCEL_ENV === 'preview' &&
+    process.env.VERCEL_PROJECT_ID === 'prj_O0C3CuMsu7zn0TFCGb9vwnxnqdmH' &&
+    (!process.env.VERCEL_TARGET_ENV || process.env.VERCEL_TARGET_ENV === 'preview')
+  const localSandbox = !process.env.VERCEL && !process.env.VERCEL_ENV && process.env.TRSP_STAGING_PAIR === 'current'
+  if (independent && !hostedPreview && !localSandbox) return publicError(res, 503)
+  const intakeUrl = independent
+    ? 'https://sjsvmfiftyxjedmrnezh.supabase.co/functions/v1/application-intake'
+    : intakeDestination(process.env, approvedPair)
+  const intakeSecret = independent ? process.env.SANDBOX_APPLICATION_CALLER_SECRET : process.env.TRSP_PUBLIC_INTAKE_SECRET
   if (!intakeUrl || !intakeSecret) return publicError(res, 503)
 
   const submissionKey = req.headers['x-trsp-submission-key']
@@ -111,7 +119,11 @@ export default async function handler(req, res) {
     'X-TRSP-Intake-Secret': intakeSecret,
     'X-TRSP-Submission-Key': submissionKey,
   }
-  if (process.env.VERCEL_ENV) {
+  if (independent) {
+    const identity = hostedPreview ? req.headers['x-vercel-oidc-token'] : process.env.VERCEL_OIDC_TOKEN
+    if (typeof identity !== 'string' || !identity) return publicError(res, 503)
+    headers['x-trsp-caller-identity'] = identity
+  } else if (process.env.VERCEL_ENV) {
     const identity = req.headers['x-vercel-oidc-token']
     if (typeof identity !== 'string' || !identity) return publicError(res, 503)
     headers['x-vercel-trusted-oidc-idp-token'] = identity
